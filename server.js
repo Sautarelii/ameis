@@ -4,14 +4,65 @@ const express = require('express');
 const path = require('path');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const { pool, initDB } = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'troque_esta_chave_em_producao';
+const isProduction = process.env.NODE_ENV === 'production';
+const JWT_SECRET = process.env.JWT_SECRET;
 
-app.use(express.json());
+// --- Trava de segurança: em produção é obrigatório configurar uma chave própria ---
+if (!JWT_SECRET) {
+    if (isProduction) {
+        console.error('ERRO FATAL: defina a variável de ambiente JWT_SECRET antes de publicar em produção.');
+        process.exit(1);
+    } else {
+        console.warn('Aviso: JWT_SECRET não definida. Usando uma chave temporária apenas para desenvolvimento local.');
+    }
+}
+const effectiveJwtSecret = JWT_SECRET || 'chave_temporaria_apenas_para_desenvolvimento_local';
+
+// Necessário no Render (e em qualquer host atrás de proxy reverso) para o rate-limit
+// identificar o IP real do visitante corretamente.
+app.set('trust proxy', 1);
+
+// Cabeçalhos de segurança HTTP (proteção contra clickjacking, sniffing de MIME, etc.)
+app.use(helmet({
+    contentSecurityPolicy: {
+        directives: {
+            defaultSrc: ["'self'"],
+            styleSrc: ["'self'", "https://fonts.googleapis.com", "'unsafe-inline'"],
+            fontSrc: ["'self'", "https://fonts.gstatic.com"],
+            imgSrc: ["'self'", "data:"],
+            scriptSrc: ["'self'"],
+            connectSrc: ["'self'"]
+        }
+    }
+}));
+
+app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Limita tentativas de login/cadastro para dificultar ataques de força bruta
+const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutos
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Muitas tentativas. Aguarde alguns minutos antes de tentar novamente.' }
+});
+app.use('/api/auth/', authLimiter);
+
+// Limite geral, mais permissivo, para o restante da API
+const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false
+});
+app.use('/api/', apiLimiter);
 
 // --- Guarda em memória dos cadastros pendentes de verificação SMS ---
 // (simulação: em produção real, integre um provedor de SMS como Twilio/Zenvia)
@@ -26,7 +77,7 @@ function generateUserId() {
 }
 
 function signToken(user) {
-    return jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+    return jwt.sign({ id: user.id, role: user.role }, effectiveJwtSecret, { expiresIn: '7d' });
 }
 
 function authMiddleware(req, res, next) {
@@ -34,7 +85,7 @@ function authMiddleware(req, res, next) {
     const token = header.startsWith('Bearer ') ? header.slice(7) : null;
     if (!token) return res.status(401).json({ error: 'Não autenticado.' });
     try {
-        req.auth = jwt.verify(token, JWT_SECRET);
+        req.auth = jwt.verify(token, effectiveJwtSecret);
         next();
     } catch {
         return res.status(401).json({ error: 'Sessão inválida ou expirada.' });

@@ -47,13 +47,27 @@ async function initDB() {
     const { rows } = await pool.query(`SELECT id FROM users WHERE role = 'master' LIMIT 1`);
     if (rows.length === 0) {
         const adminPhone = process.env.ADMIN_PHONE || '11979691173';
-        const adminPassword = process.env.ADMIN_PASSWORD || 'amiesestudio';
-        const hash = await bcrypt.hash(adminPassword, 10);
+        const adminPassword = process.env.ADMIN_PASSWORD;
+
+        if (!adminPassword) {
+            if (process.env.NODE_ENV === 'production') {
+                console.error('ERRO FATAL: defina ADMIN_PASSWORD antes de publicar em produção (não use a senha padrão de desenvolvimento).');
+                process.exit(1);
+            }
+            console.warn('Aviso: ADMIN_PASSWORD não definida. Usando senha padrão apenas para desenvolvimento local — NÃO use isso em produção.');
+        }
+
+        const finalPassword = adminPassword || 'amiesestudio';
+        const hash = await bcrypt.hash(finalPassword, 10);
         await pool.query(
             `INSERT INTO users (id, name, phone, password_hash, role) VALUES ($1,$2,$3,$4,'master')`,
             ['admin_mestre', 'Administrador Amies', adminPhone, hash]
         );
-        console.log(`Administrador criado. Telefone: ${adminPhone} | Senha: ${adminPassword} (altere depois via variáveis de ambiente ADMIN_PHONE / ADMIN_PASSWORD)`);
+        if (adminPassword) {
+            console.log(`Administrador criado com sucesso (telefone: ${adminPhone}).`);
+        } else {
+            console.log(`Administrador criado. Telefone: ${adminPhone} | Senha temporária: ${finalPassword} — troque via ADMIN_PASSWORD.`);
+        }
     }
 }
 
